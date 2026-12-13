@@ -76,6 +76,11 @@ public static class HtmlToOpenXmlConverter
     {
         switch (node.Name.ToLowerInvariant())
         {
+            case "div" when node.GetAttributeValue("class", "").Contains("dx-page-break"):
+                // A page break from the editor.
+                yield return new Paragraph(new Run(new Break { Type = BreakValues.Page }));
+                break;
+
             case "p":
             case "div":
                 yield return ConvertParagraph(node);
@@ -204,6 +209,47 @@ public static class HtmlToOpenXmlConverter
         if (indent || headingLevel > 0 || listLevel > 0)
             pPr.Indentation = new Indentation { Left = indent ? "720" : (listLevel > 0 ? (listLevel * 720).ToString() : "0") };
 
+        // Indents, spacing and line height as the editor keeps them (plain CSS on the paragraph): see docx-to-html.ts.
+        var marginLeft = PxToTwips(StyleValue(node, "margin-left"));
+        var marginRight = PxToTwips(StyleValue(node, "margin-right"));
+        var textIndent = PxToTwips(StyleValue(node, "text-indent"));
+        if (marginLeft.HasValue || marginRight.HasValue || textIndent.HasValue)
+        {
+            var ind = pPr.Indentation ?? new Indentation();
+            if (marginLeft.HasValue) ind.Left = marginLeft.Value.ToString();
+            if (marginRight.HasValue) ind.Right = marginRight.Value.ToString();
+            if (textIndent.HasValue)
+            {
+                if (textIndent.Value < 0) { ind.Hanging = (-textIndent.Value).ToString(); ind.FirstLine = null; }
+                else { ind.FirstLine = textIndent.Value.ToString(); ind.Hanging = null; }
+            }
+            pPr.Indentation = ind;
+        }
+        var spaceBefore = PxToTwips(StyleValue(node, "margin-top"));
+        var spaceAfter = PxToTwips(StyleValue(node, "margin-bottom"));
+        var lineHeight = StyleValue(node, "line-height");
+        if (spaceBefore.HasValue || spaceAfter.HasValue || lineHeight != null)
+        {
+            var spacing = new SpacingBetweenLines();
+            if (spaceBefore.HasValue) spacing.Before = spaceBefore.Value.ToString();
+            if (spaceAfter.HasValue) spacing.After = spaceAfter.Value.ToString();
+            if (lineHeight != null)
+            {
+                if (double.TryParse(lineHeight, System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var multiple) && multiple > 0)
+                {
+                    // The editor's line height is the Word multiple times the font's natural line (about 1.2).
+                    spacing.Line = ((int)Math.Round(multiple / 1.2 * 240)).ToString();
+                    spacing.LineRule = LineSpacingRuleValues.Auto;
+                }
+                else if (PxToTwips(lineHeight) is int fixedLine && fixedLine > 0)
+                {
+                    spacing.Line = fixedLine.ToString();
+                    spacing.LineRule = LineSpacingRuleValues.AtLeast;
+                }
+            }
+            pPr.SpacingBetweenLines = spacing;
+        }
+
         if (pPr.HasChildren)
             paragraph.ParagraphProperties = pPr;
 
@@ -229,7 +275,8 @@ public static class HtmlToOpenXmlConverter
     // formatting accumulated from its ancestor chain within this block.
     private static IEnumerable<Run> ConvertInline(HtmlNode node, bool bold = false, bool italic = false,
         bool underline = false, bool strike = false, string? color = null, string? highlight = null,
-        bool forceBold = false, uint? forceSize = null, uint? size = null, VerticalPositionValues? vPos = null)
+        bool forceBold = false, uint? forceSize = null, uint? size = null, VerticalPositionValues? vPos = null,
+        string? font = null, bool smallCaps = false)
     {
         foreach (var child in node.ChildNodes)
         {
@@ -240,6 +287,9 @@ public static class HtmlToOpenXmlConverter
             var cColor = ownColor ?? color;
             var cHighlight = ownHighlight ?? highlight;
             var cSize = ownSize ?? size;
+            var (ownFont, ownSmallCaps) = child.NodeType == HtmlNodeType.Element ? GetFontStyle(child) : (null, false);
+            var cFont = ownFont ?? font;
+            var cSmallCaps = ownSmallCaps || smallCaps;
             var childName = child.Name.ToLowerInvariant();
             VerticalPositionValues? cVPos = childName == "sub" ? VerticalPositionValues.Subscript
                 : childName == "sup" ? VerticalPositionValues.Superscript : vPos;
@@ -260,7 +310,9 @@ public static class HtmlToOpenXmlConverter
                     // w:val is required on a shading element; without it Word ignores the whole thing, so the background
                     // the writer picked never showed.
                     if (highlight != null) rPr.Shading = new Shading { Val = ShadingPatternValues.Clear, Color = "auto", Fill = highlight };
-                    var runSize = forceSize ?? size;
+                    if (font != null) rPr.RunFonts = new RunFonts { Ascii = font, HighAnsi = font, ComplexScript = font };
+                    if (smallCaps) rPr.SmallCaps = new SmallCaps();
+                    var runSize = size ?? forceSize;
                     if (runSize.HasValue)
                     {
                         rPr.FontSize = new FontSize { Val = runSize.Value.ToString() };
@@ -285,33 +337,33 @@ public static class HtmlToOpenXmlConverter
 
                 case "strong":
                 case "b":
-                    foreach (var r in ConvertInline(child, true, italic, underline, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos)) yield return r;
+                    foreach (var r in ConvertInline(child, true, italic, underline, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos, cFont, cSmallCaps)) yield return r;
                     break;
 
                 case "em":
                 case "i":
-                    foreach (var r in ConvertInline(child, bold, true, underline, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos)) yield return r;
+                    foreach (var r in ConvertInline(child, bold, true, underline, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos, cFont, cSmallCaps)) yield return r;
                     break;
 
                 case "u":
-                    foreach (var r in ConvertInline(child, bold, italic, true, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos)) yield return r;
+                    foreach (var r in ConvertInline(child, bold, italic, true, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos, cFont, cSmallCaps)) yield return r;
                     break;
 
                 case "s":
                 case "strike":
                 case "del":
-                    foreach (var r in ConvertInline(child, bold, italic, underline, true, cColor, cHighlight, forceBold, forceSize, cSize, cVPos)) yield return r;
+                    foreach (var r in ConvertInline(child, bold, italic, underline, true, cColor, cHighlight, forceBold, forceSize, cSize, cVPos, cFont, cSmallCaps)) yield return r;
                     break;
 
                 case "a":
                     // No relationship-backed hyperlink (see file header) -- rendered as styled
                     // (underlined) text so the link target text is at least still visible.
-                    foreach (var r in ConvertInline(child, bold, italic, true, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos)) yield return r;
+                    foreach (var r in ConvertInline(child, bold, italic, true, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos, cFont, cSmallCaps)) yield return r;
                     break;
 
                 default:
                     // <span>, <sub>, <sup>, <mark> and anything else: the formatting it carries was merged above.
-                    foreach (var r in ConvertInline(child, bold, italic, underline, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos)) yield return r;
+                    foreach (var r in ConvertInline(child, bold, italic, underline, strike, cColor, cHighlight, forceBold, forceSize, cSize, cVPos, cFont, cSmallCaps)) yield return r;
                     break;
             }
         }
@@ -322,11 +374,12 @@ public static class HtmlToOpenXmlConverter
         var style = node.GetAttributeValue("style", "");
         var cls = node.GetAttributeValue("class", "");
 
-        if (style.Contains("center", StringComparison.OrdinalIgnoreCase) || cls.Contains("ql-align-center"))
+        var textAlign = Regex.Match(style, @"(?<![\w-])text-align\s*:\s*(\w+)", RegexOptions.IgnoreCase).Groups[1].Value.ToLowerInvariant();
+        if (textAlign == "center" || cls.Contains("ql-align-center"))
             return JustificationValues.Center;
-        if (style.Contains("right", StringComparison.OrdinalIgnoreCase) || cls.Contains("ql-align-right"))
+        if (textAlign == "right" || cls.Contains("ql-align-right"))
             return JustificationValues.Right;
-        if (style.Contains("justify", StringComparison.OrdinalIgnoreCase) || cls.Contains("ql-align-justify"))
+        if (textAlign == "justify" || cls.Contains("ql-align-justify"))
             return JustificationValues.Both;
         return null;
     }
@@ -399,6 +452,34 @@ public static class HtmlToOpenXmlConverter
         return half is >= 2 and <= 400 ? half : null; // Word accepts 1 to 1638 pt; anything outside a sane range is a typo
     }
 
+    // The font family and small caps an element carries in its style (the editor writes them on a <span>).
+    private static (string? font, bool smallCaps) GetFontStyle(HtmlNode node)
+    {
+        var style = node.GetAttributeValue("style", "");
+        if (string.IsNullOrEmpty(style)) return (null, false);
+        var family = Regex.Match(style, @"(?<![\w-])font-family\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        string? font = null;
+        if (family.Success)
+            font = family.Groups[1].Value.Split(',')[0].Trim().Trim('"', '\'', '&', ';');
+        if (string.IsNullOrWhiteSpace(font) || font.StartsWith("&quot", StringComparison.OrdinalIgnoreCase)) font = null;
+        font = font?.Replace("&quot;", "").Trim();
+        return (font, Regex.IsMatch(style, @"font-variant\s*:\s*small-caps", RegexOptions.IgnoreCase));
+    }
+
+    private static string? StyleValue(HtmlNode node, string name)
+    {
+        var m = Regex.Match(node.GetAttributeValue("style", ""), @"(?<![\w-])" + Regex.Escape(name) + @"\s*:\s*([^;]+)", RegexOptions.IgnoreCase);
+        return m.Success ? m.Groups[1].Value.Trim() : null;
+    }
+
+    // "12.5px" -> twentieths of a point (1 px = 15). Null when the value is not a pixel length.
+    private static int? PxToTwips(string? value)
+    {
+        if (value == null) return null;
+        var m = Regex.Match(value, @"^(-?\d+(?:\.\d+)?)\s*px$", RegexOptions.IgnoreCase);
+        return m.Success ? (int)Math.Round(double.Parse(m.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * 15) : null;
+    }
+
     private static (string? color, string? highlight, uint? size) GetInlineFormatting(HtmlNode node)
     {
         var style = node.GetAttributeValue("style", "");
@@ -428,8 +509,17 @@ public static class HtmlToOpenXmlConverter
         var id = tableNode.Descendants().FirstOrDefault(n =>
             n.Name.Equals("td", StringComparison.OrdinalIgnoreCase) || n.Name.Equals("th", StringComparison.OrdinalIgnoreCase))
             ?.GetAttributeValue("data-row", "") ?? "";
+        // A table whose cells state their own borders (an uploaded Word table) draws none of its own.
+        var firstCell = tableNode.Descendants().FirstOrDefault(n => n.Name.Equals("td", StringComparison.OrdinalIgnoreCase) || n.Name.Equals("th", StringComparison.OrdinalIgnoreCase));
+        if (firstCell != null && firstCell.GetAttributeValue("style", "").Contains("border-top", StringComparison.OrdinalIgnoreCase))
+            return new TableBorders(new TopBorder { Val = BorderValues.Nil }, new LeftBorder { Val = BorderValues.Nil }, new BottomBorder { Val = BorderValues.Nil },
+                new RightBorder { Val = BorderValues.Nil }, new InsideHorizontalBorder { Val = BorderValues.Nil }, new InsideVerticalBorder { Val = BorderValues.Nil });
+
         var look = Regex.Match(id, @"^dx([hvn])-\d+-\d+$");
         var mode = look.Success ? look.Groups[1].Value : "";
+        // The editor's table (quill-table-better) carries it in the table's own class instead: "dx-h" / "dx-v" / "dx-n".
+        var tableLook = Regex.Match(tableNode.GetAttributeValue("class", ""), @"(?:^|\s)dx-([hvn])(?:\s|$)");
+        if (tableLook.Success) mode = tableLook.Groups[1].Value;
 
         BorderType Line<T>(bool on) where T : BorderType, new() => new T
         {
@@ -450,9 +540,29 @@ public static class HtmlToOpenXmlConverter
             Line<InsideVerticalBorder>(vertical));
     }
 
+    // Column widths of a table from the editor: <colgroup><col width="px">. Word wants them in twentieths of a point (px * 15). A table wider
+    // than the text area is scaled down so it never runs off the page. Null when the table states none (cells then size themselves, as before).
+    private const int MaxTableWidthTwips = 9360;
+    private static List<int>? ReadColumnWidths(HtmlNode tableNode)
+    {
+        var cols = tableNode.Descendants("col")
+            .Where(c => ReferenceEquals(c.Ancestors("table").FirstOrDefault(), tableNode))
+            .Select(c => double.TryParse(c.GetAttributeValue("width", "").Replace("px", "").Trim(),
+                System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out var px) && px > 0 ? px : 0)
+            .ToList();
+        if (cols.Count == 0 || cols.Any(w => w <= 0)) return null;
+
+        var twips = cols.Select(w => (int)Math.Round(w * 15)).ToList();
+        var total = twips.Sum();
+        if (total > MaxTableWidthTwips)
+            twips = twips.Select(w => Math.Max(200, (int)Math.Round(w * (double)MaxTableWidthTwips / total))).ToList();
+        return twips;
+    }
+
     private static Table ConvertTable(HtmlNode tableNode)
     {
         var table = new Table();
+        var gridWidths = ReadColumnWidths(tableNode);
 
         // Word positions a table by its cell BORDER, then insets each cell's text by the cell
         // margin -- so a table with no explicit indent has its text sitting CellMargin further
@@ -468,7 +578,9 @@ public static class HtmlToOpenXmlConverter
         // Child order follows the CT_TblPrBase schema sequence (tblW, tblInd, tblBorders,
         // tblCellMar); Word tolerates other orders, but OpenXML validation does not.
         table.AppendChild(new TableProperties(
-            new TableWidth { Type = TableWidthUnitValues.Auto },
+            gridWidths == null
+                ? new TableWidth { Type = TableWidthUnitValues.Auto }
+                : new TableWidth { Type = TableWidthUnitValues.Dxa, Width = gridWidths.Sum().ToString() },
             new TableIndentation { Width = DefaultCellMarginTwips, Type = TableWidthUnitValues.Dxa },
             BuildTableBorders(tableNode),
             new TableCellMarginDefault(
@@ -478,6 +590,8 @@ public static class HtmlToOpenXmlConverter
                 new TableCellRightMargin { Width = DefaultCellMarginTwips, Type = TableWidthValues.Dxa }
             )
         ));
+        if (gridWidths != null)
+            table.AppendChild(new TableGrid(gridWidths.Select(w => new GridColumn { Width = w.ToString() })));
 
         // Rows of THIS table only (a table nested in a cell has its own). colspan -> GridSpan, rowspan -> vertical merge: without them
         // a merged cell shifted every cell after it one column to the left, so the values sat under the wrong headings.
@@ -495,7 +609,7 @@ public static class HtmlToOpenXmlConverter
                 while (col < pendingRowSpan.Count && pendingRowSpan[col] > 0)
                 {
                     var continuation = new TableCell(new TableCellProperties(
-                        new TableCellWidth { Type = TableWidthUnitValues.Auto },
+                        CellWidth(gridWidths, col, 1),
                         new VerticalMerge()));
                     continuation.AppendChild(new Paragraph());
                     row.AppendChild(continuation);
@@ -515,9 +629,18 @@ public static class HtmlToOpenXmlConverter
                 var colSpan = Math.Clamp(ParseSpan(cellNode, "colspan"), 1, 50);
                 var rowSpan = Math.Clamp(ParseSpan(cellNode, "rowspan"), 1, 200);
 
-                var cellProps = new TableCellProperties(new TableCellWidth { Type = TableWidthUnitValues.Auto });
+                var cellProps = new TableCellProperties(CellWidth(gridWidths, col, colSpan));
                 if (colSpan > 1) cellProps.AppendChild(new GridSpan { Val = colSpan });
                 if (rowSpan > 1) cellProps.AppendChild(new VerticalMerge { Val = MergedCellValues.Restart });
+                var cellBorders = BuildCellBorders(cellNode);
+                if (cellBorders != null) cellProps.AppendChild(cellBorders);
+                // A cell's own background (a grey header cell) -- the editor keeps it in the cell's style.
+                var cellBg = BackgroundRegex.Match(cellNode.GetAttributeValue("style", ""));
+                var cellFill = cellBg.Success ? ParseCssColor(cellBg.Groups[1].Value) : null;
+                if (cellFill != null) cellProps.AppendChild(new Shading { Val = ShadingPatternValues.Clear, Color = "auto", Fill = cellFill });
+                var cellVAlign = StyleValue(cellNode, "vertical-align");
+                if (cellVAlign == "middle") cellProps.AppendChild(new TableCellVerticalAlignment { Val = TableVerticalAlignmentValues.Center });
+                else if (cellVAlign == "bottom") cellProps.AppendChild(new TableCellVerticalAlignment { Val = TableVerticalAlignmentValues.Bottom });
 
                 var cell = new TableCell();
                 cell.AppendChild(cellProps);
@@ -538,6 +661,45 @@ public static class HtmlToOpenXmlConverter
         }
 
         return table;
+    }
+
+    // A cell's four borders as the editor keeps them in the cell's style ("border-top:1px solid #1F3864" / "border-top:none"); null when the
+    // cell states none (the table's own borders then apply).
+    private static TableCellBorders? BuildCellBorders(HtmlNode cell)
+    {
+        var style = cell.GetAttributeValue("style", "");
+        if (!style.Contains("border-", StringComparison.OrdinalIgnoreCase)) return null;
+
+        T? One<T>(string side) where T : BorderType, new()
+        {
+            var value = StyleValue(cell, "border-" + side);
+            if (value == null) return null;
+            if (value.StartsWith("none", StringComparison.OrdinalIgnoreCase) || value.StartsWith("0", StringComparison.Ordinal))
+                return new T { Val = BorderValues.Nil, Size = 0u, Space = 0, Color = "auto" };
+            var width = Regex.Match(value, @"(\d+(?:\.\d+)?)px");
+            var eighths = width.Success ? (uint)Math.Clamp(Math.Round(double.Parse(width.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture) * 6), 2, 96) : 4u;
+            var color = ParseCssColor(Regex.Match(value, @"(#[0-9a-fA-F]{3,6}|rgba?\([^)]*\))").Value);
+            var kind = value.Contains("dashed") ? BorderValues.Dashed : value.Contains("dotted") ? BorderValues.Dotted : value.Contains("double") ? BorderValues.Double : BorderValues.Single;
+            return new T { Val = kind, Size = eighths, Space = 0, Color = color ?? "auto" };
+        }
+
+        var top = One<TopBorder>("top"); var left = One<LeftBorder>("left"); var bottom = One<BottomBorder>("bottom"); var right = One<RightBorder>("right");
+        if (top == null && left == null && bottom == null && right == null) return null;
+        var borders = new TableCellBorders();
+        if (top != null) borders.AppendChild(top);
+        if (left != null) borders.AppendChild(left);
+        if (bottom != null) borders.AppendChild(bottom);
+        if (right != null) borders.AppendChild(right);
+        return borders;
+    }
+
+    // The width of a cell: the columns it covers added up, or "auto" when the table states no column widths.
+    private static TableCellWidth CellWidth(List<int>? gridWidths, int col, int span)
+    {
+        if (gridWidths == null || col >= gridWidths.Count) return new TableCellWidth { Type = TableWidthUnitValues.Auto };
+        var width = 0;
+        for (var i = col; i < Math.Min(gridWidths.Count, col + span); i++) width += gridWidths[i];
+        return new TableCellWidth { Type = TableWidthUnitValues.Dxa, Width = width.ToString() };
     }
 
     private static int ParseSpan(HtmlNode cell, string name) =>

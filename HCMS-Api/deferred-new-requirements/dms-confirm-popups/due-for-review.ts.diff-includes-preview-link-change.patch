@@ -1,0 +1,73 @@
+diff --git a/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.ts b/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.ts
+index d7c54fa..4510ae1 100644
+--- a/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.ts
++++ b/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.ts
+@@ -1,11 +1,13 @@
+ import { CommonModule } from '@angular/common';
+-import { Component, EventEmitter, Output, TemplateRef, ViewChild } from '@angular/core';
++import { Component, EventEmitter, Output, ViewChild } from '@angular/core';
+ import { FormsModule } from '@angular/forms';
+ import { ColDef } from 'ag-grid-community';
+ import { NzModalModule, NzModalService } from 'ng-zorro-antd/modal';
+ import { AgGridWrapper } from '@app/shared/ag-grid-wrapper/ag-grid-wrapper';
+ import { DocumentService } from '@app/shared/services/document.service';
+ import { NotificationToastService } from '@app/shared/notification/notification.service';
++import { openDocumentPreview } from '@app/shared/document-preview/document-preview';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ 
+ /**
+  * "Due for Review" tab of My Approvals - Documents.
+@@ -22,7 +24,6 @@ import { NotificationToastService } from '@app/shared/notification/notification.
+ })
+ export class DocumentDueForReview {
+   @ViewChild(AgGridWrapper) agGridWrapper!: AgGridWrapper;
+-  @ViewChild('remarksTpl') remarksTpl!: TemplateRef<any>;
+ 
+   /** Raised after documents were re-approved, so the tab badge on the page can refresh. */
+   @Output() changed = new EventEmitter<void>();
+@@ -41,7 +42,20 @@ export class DocumentDueForReview {
+ 
+   columnDefs: ColDef[] = [
+     { field: 'documentNumber', headerName: 'Document Number' },
+-    { field: 'documentName', headerName: 'Document Name' },
++    {
++      field: 'documentName',
++      headerName: 'Document Name',
++      // Same hyperlink-to-Preview as the other My Approvals grids. These are Effective documents, so it is the version in force.
++      cellRenderer: (params: any) => {
++        if (!params.data) return '';
++        const text = String(params.value || 'View').replace(/&/g, '&amp;').replace(/</g, '&lt;');
++        return `<span style="color:#1976d2; cursor:pointer; text-decoration:underline" data-action="open">${text}</span>`;
++      },
++      onCellClicked: (event: any) => {
++        if (!event?.data?.id) return;
++        openDocumentPreview(this.modal, { documentId: Number(event.data.id), pending: false, title: event.data.documentName });
++      },
++    },
+     { field: 'documentType', headerName: 'Document Type' },
+     { field: 'division', headerName: 'Division' },
+     { field: 'department', headerName: 'Department' },
+@@ -165,11 +179,18 @@ export class DocumentDueForReview {
+     const targets = this.selectedRows.map((r: any) => ({ id: r.id, name: r.documentName || r.documentNumber }));
+     this.remarks = '';
+ 
+-    this.modal.confirm({
+-      nzTitle: targets.length === 1 ? 'Re-approve Document' : `Re-approve ${targets.length} Documents`,
+-      nzContent: this.remarksTpl,
+-      nzOkText: 'Re-approve',
+-      nzOnOk: () => this.runReapprovals(targets),
++    openDmsConfirm(this.modal, {
++      variant: 'success',
++      icon: 'bi-check-lg',
++      title: targets.length === 1 ? 'Re-approve Document?' : `Re-approve ${targets.length} Documents?`,
++      message: 'Re-approve the selected document(s) **without any change**? The version stays the same and the next review date moves on.',
++      reason: { label: 'Remarks (optional)', placeholder: 'e.g. Reviewed, still current', rows: 3 },
++      okText: 'Re-approve',
++      okIcon: 'bi-check-circle',
++      onOk: (reason: string) => {
++        this.remarks = reason;
++        return this.runReapprovals(targets);
++      },
+     });
+   }
+ 

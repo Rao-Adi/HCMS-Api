@@ -1,0 +1,294 @@
+diff --git a/ESS-v4_5/src/app/features/DMS/documents/document-authorization-post-training/document-authorization-post-training.ts b/ESS-v4_5/src/app/features/DMS/documents/document-authorization-post-training/document-authorization-post-training.ts
+index 8b26916..b90fe0c 100644
+--- a/ESS-v4_5/src/app/features/DMS/documents/document-authorization-post-training/document-authorization-post-training.ts
++++ b/ESS-v4_5/src/app/features/DMS/documents/document-authorization-post-training/document-authorization-post-training.ts
+@@ -1,4 +1,5 @@
+ import { CommonModule } from '@angular/common';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { Component, ChangeDetectorRef, ViewChild, TemplateRef } from '@angular/core';
+ import { AgGridWrapper } from '@app/shared/ag-grid-wrapper/ag-grid-wrapper';
+ import { SafeTranslatePipe } from '@app/shared/pipes/filter-label/safeTranslate.pipe';
+@@ -610,26 +611,36 @@ export class DocumentAuthorizationPostTraining {
+       }))
+       .filter((t: any) => !!t.id);
+ 
+-    const actionLabel =
+-      actionType === 'APPROVED' ? 'Approve' : actionType === 'REJECTED' ? 'Reject' : actionType;
+-    const actionColor = actionType === 'APPROVED' ? '#28a745' : '#dc3545';
++    const isReject = actionType === 'REJECTED';
++    const actionLabel = actionType === 'APPROVED' ? 'Authorize' : isReject ? 'Reject' : actionType;
+ 
++    // **...** shows in bold in the popup (plain text, never HTML).
+     const what =
+       targets.length === 1
+-        ? 'the document: ' + targets[0].name
+-        : targets.length + ' selected documents';
+-
+-    this.modal.confirm({
+-      nzTitle: actionLabel + ' Document',
+-      nzContent:
+-        '<b style="color: ' + actionColor + '">' + actionLabel + '</b> ' + what + '?',
+-      nzOnOk: () => {
++        ? '**' + targets[0].name + '**' + (targets[0].version ? ', **Version No: ' + targets[0].version + '**' : '')
++        : '**' + targets.length + ' selected documents**';
++
++    openDmsConfirm(this.modal, {
++      variant: isReject ? 'danger' : 'success',
++      icon: isReject ? 'bi-x-lg' : 'bi-check-lg',
++      title: actionLabel + (targets.length === 1 ? ' Document?' : ' Documents?'),
++      message: 'Are you sure you want to ' + actionLabel.toLowerCase() + ' ' + what + '?',
++      note: isReject ? undefined : 'Once authorized, this document will be locked and marked as official.',
++      noteIcon: 'bi-lock',
++      reason: isReject
++        ? { label: 'Reason for rejection', placeholder: 'Enter feedback or required changes...', required: true }
++        : undefined,
++      okText: actionLabel + (targets.length === 1 ? ' Document' : ' Documents'),
++      onOk: (reason: string) => {
++        this.authObservation = reason;
+         this.isProcessingAction = true;
+         this.runAuthorizations(actionType, targets, 0, { ok: 0, failed: [], done: [] });
+       },
+     });
+   }
+ 
++  private authObservation = '';
++
+   /**
+    * Authorizes each document in turn.
+    *
+@@ -655,7 +666,8 @@ export class DocumentAuthorizationPostTraining {
+       documentId: target.id,
+       empId: this.loginEmpId,
+       action: actionType,
+-      observation: actionType + ' via post-training screen', // TODO: Collect via a form/modal wrapper if required by BL-011
++      // The reason typed in the Reject popup; an authorization has none, so it keeps the fixed text it always had.
++      observation: this.authObservation || actionType + ' via post-training screen',
+     };
+ 
+     this._documentService.AuthorizeDocumentPostTraining(payload).subscribe({
+diff --git a/ESS-v4_5/src/app/features/DMS/documents/document-request-management/drdistribution-list/drdistribution-list.ts b/ESS-v4_5/src/app/features/DMS/documents/document-request-management/drdistribution-list/drdistribution-list.ts
+index 4d5040d..bc302f7 100644
+--- a/ESS-v4_5/src/app/features/DMS/documents/document-request-management/drdistribution-list/drdistribution-list.ts
++++ b/ESS-v4_5/src/app/features/DMS/documents/document-request-management/drdistribution-list/drdistribution-list.ts
+@@ -1,4 +1,5 @@
+ import { CommonModule } from '@angular/common';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { Component, EventEmitter, Input, Output, SimpleChanges } from '@angular/core';
+ import { FormsModule } from '@angular/forms'; 
+ import {
+@@ -520,12 +521,13 @@ export class DRDistributionList {
+   clearAllDistribution(): void {
+     if (!this.distributionListData.length) return;
+ 
+-    this.modal.confirm({
+-      nzTitle: 'Clear all distribution rows?',
+-      nzContent: `This will remove all ${this.distributionListData.length} row(s) from the Distribution List. This cannot be undone.`,
+-      nzOkText: 'Clear All',
+-      nzOkDanger: true,
+-      nzOnOk: () => {
++    openDmsConfirm(this.modal, {
++      variant: 'danger',
++      title: 'Clear all distribution rows?',
++      message: `This will remove all ${this.distributionListData.length} row(s) from the Distribution List. This cannot be undone.`,
++      okText: 'Clear All',
++      okIcon: 'bi-trash3',
++      onOk: () => {
+         this.distributionListData = [];
+         this.notifyParent();
+       },
+diff --git a/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.html b/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.html
+index ac8326f..ad715c1 100644
+--- a/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.html
++++ b/ESS-v4_5/src/app/features/DMS/documents/my-approval-document/due-for-review/due-for-review.html
+@@ -41,19 +41,3 @@
+     </div>
+   </div>
+ </div>
+-
+-<ng-template #remarksTpl>
+-  <p class="mb-2">
+-    Re-approve the selected document(s) <strong>without any change</strong>? The version stays the same and the next review date moves on.
+-  </p>
+-  <label class="ctrllbl" for="reviewRemarks">Remarks (optional)</label>
+-  <textarea
+-    id="reviewRemarks"
+-    class="form-control"
+-    rows="3"
+-    maxlength="1000"
+-    placeholder="e.g. Reviewed, still current"
+-    [(ngModel)]="remarks"
+-    name="reviewRemarks"
+-  ></textarea>
+-</ng-template>
+diff --git a/ESS-v4_5/src/app/features/DMS/documents/sopdocument-training/sopdocument-training.ts b/ESS-v4_5/src/app/features/DMS/documents/sopdocument-training/sopdocument-training.ts
+index 5ce9eea..a6b2a01 100644
+--- a/ESS-v4_5/src/app/features/DMS/documents/sopdocument-training/sopdocument-training.ts
++++ b/ESS-v4_5/src/app/features/DMS/documents/sopdocument-training/sopdocument-training.ts
+@@ -1,4 +1,5 @@
+ import { CommonModule } from '@angular/common';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { Component, ViewChild, OnInit, OnDestroy, TemplateRef } from '@angular/core';
+ import { Subscription } from 'rxjs';
+ import { AgGridWrapper } from '@app/shared/ag-grid-wrapper/ag-grid-wrapper';
+@@ -669,11 +670,13 @@ export class SOPDocumentTraining implements OnInit, OnDestroy {
+     const participation = Number(data.participation ?? 100);
+ 
+     if (avgScore < 80 || participation < 100) {
+-      this.modal.confirm({
+-        nzTitle: 'Warning',
+-        nzContent:
+-          'Warning: Average score is below 80% or participation is incomplete. Proceed to Authorization?',
+-        nzOnOk: () => this.executeAcknowledge(docId),
++      openDmsConfirm(this.modal, {
++        variant: 'warning',
++        title: 'Warning',
++        message: 'Average score is below 80% or participation is incomplete. Proceed to Authorization?',
++        okText: 'Proceed',
++        okIcon: 'bi-arrow-right',
++        onOk: () => this.executeAcknowledge(docId),
+       });
+     } else {
+       this.executeAcknowledge(docId);
+diff --git a/ESS-v4_5/src/app/features/DMS/documents/uncontrolled-documents/uncontrolled-documents.ts b/ESS-v4_5/src/app/features/DMS/documents/uncontrolled-documents/uncontrolled-documents.ts
+index 4a1433e..dffa7db 100644
+--- a/ESS-v4_5/src/app/features/DMS/documents/uncontrolled-documents/uncontrolled-documents.ts
++++ b/ESS-v4_5/src/app/features/DMS/documents/uncontrolled-documents/uncontrolled-documents.ts
+@@ -1,4 +1,5 @@
+ import { CommonModule } from '@angular/common';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { Component, OnInit, ViewChild } from '@angular/core';
+ import { AgGridWrapper } from '@app/shared/ag-grid-wrapper/ag-grid-wrapper';
+ import { UncontrolledDocumentService } from '@app/shared/services/uncontrolled-document.service';
+@@ -221,12 +222,13 @@ export class UncontrolledDocuments implements OnInit {
+   }
+ 
+   deleteDocument(rowData: any) {
+-    this.modal.confirm({
+-      nzTitle: 'Delete Uncontrolled Document?',
+-      nzContent: `Are you sure you want to delete "${rowData.documentName}"? This cannot be undone.`,
+-      nzOkText: 'Delete',
+-      nzOkDanger: true,
+-      nzOnOk: () => {
++    openDmsConfirm(this.modal, {
++      variant: 'danger',
++      title: 'Delete Uncontrolled Document?',
++      message: `Are you sure you want to delete **${rowData.documentName}**? This cannot be undone.`,
++      okText: 'Delete',
++      okIcon: 'bi-trash3',
++      onOk: () => {
+         this._uncontrolledDocumentService.delete(rowData.id).subscribe({
+           next: (res: any) => {
+             if (res?.Success) {
+diff --git a/ESS-v4_5/src/app/features/DMS/implementation/editable-upload-document/editable-upload-document.ts b/ESS-v4_5/src/app/features/DMS/implementation/editable-upload-document/editable-upload-document.ts
+index 929ecac..1d248b1 100644
+--- a/ESS-v4_5/src/app/features/DMS/implementation/editable-upload-document/editable-upload-document.ts
++++ b/ESS-v4_5/src/app/features/DMS/implementation/editable-upload-document/editable-upload-document.ts
+@@ -1,4 +1,5 @@
+ import { Component, inject } from '@angular/core';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { CommonModule } from '@angular/common';
+ import { FormsModule } from '@angular/forms';
+ import {
+@@ -285,12 +286,13 @@ export class EditableUploadDocument {
+   }
+ 
+   clearAll(): void {
+-    this.modal.confirm({
+-      nzTitle: 'Clear All Data',
+-      nzContent: 'Clear all data?',
+-      nzOkText: 'Clear',
+-      nzOkDanger: true,
+-      nzOnOk: () => {
++    openDmsConfirm(this.modal, {
++      variant: 'danger',
++      title: 'Clear All Data',
++      message: 'Clear all data?',
++      okText: 'Clear',
++      okIcon: 'bi-trash3',
++      onOk: () => {
+         this.employeeData = [];
+       },
+     });
+diff --git a/ESS-v4_5/src/app/features/DMS/reports/personalized-email-alerts/personalized-email-alerts.ts b/ESS-v4_5/src/app/features/DMS/reports/personalized-email-alerts/personalized-email-alerts.ts
+index c0ebcf4..102ce2c 100644
+--- a/ESS-v4_5/src/app/features/DMS/reports/personalized-email-alerts/personalized-email-alerts.ts
++++ b/ESS-v4_5/src/app/features/DMS/reports/personalized-email-alerts/personalized-email-alerts.ts
+@@ -1,4 +1,5 @@
+ import { CommonModule } from '@angular/common';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { ColDef } from 'ag-grid-community';
+ import { NzIconModule } from 'ng-zorro-antd/icon';
+ import { NzSelectModule } from 'ng-zorro-antd/select';
+@@ -445,12 +446,13 @@ export class PersonalizedEmailAlerts implements OnInit {
+   }
+ 
+   onDeleteAlert(alert: AlertGridItem): void {
+-    this.modal.confirm({
+-      nzTitle: 'Confirm Delete',
+-      nzContent: `Are you sure you want to delete "${alert.alertName}"?`,
+-      nzOkText: 'Delete',
+-      nzOkDanger: true,
+-      nzOnOk: () => {
++    openDmsConfirm(this.modal, {
++      variant: 'danger',
++      title: 'Confirm Delete',
++      message: `Are you sure you want to delete **${alert.alertName}**?`,
++      okText: 'Delete',
++      okIcon: 'bi-trash3',
++      onOk: () => {
+         this.alertsList = this.alertsList.filter((item) => item.id !== alert.id);
+         console.log('Alert Configuration deleted successfully from index logic');
+       },
+diff --git a/ESS-v4_5/src/app/shared/editable-ag-grid-wrapper/editable-ag-grid-wrapper.ts b/ESS-v4_5/src/app/shared/editable-ag-grid-wrapper/editable-ag-grid-wrapper.ts
+index bb1c4d2..29f63c6 100644
+--- a/ESS-v4_5/src/app/shared/editable-ag-grid-wrapper/editable-ag-grid-wrapper.ts
++++ b/ESS-v4_5/src/app/shared/editable-ag-grid-wrapper/editable-ag-grid-wrapper.ts
+@@ -11,6 +11,7 @@ import {
+   ElementRef,
+ } from '@angular/core';
+ import { CommonModule } from '@angular/common';
++import { openDmsConfirm } from '@app/shared/dms-confirm/dms-confirm';
+ import { NotificationToastService } from '@app/shared/notification/notification.service';
+ import { FormsModule } from '@angular/forms';
+ import { AgGridAngular } from 'ag-grid-angular';
+@@ -1237,11 +1238,14 @@ export class EditableAgGridWrapper implements OnInit, OnChanges {
+   updateRow(event: CellClickedEvent): void {
+     if (this.config.canUpdateRow && !this.config.canUpdateRow(event.data, event.rowIndex!)) return;
+ 
+-    this.modal.confirm({
+-      nzTitle: 'Confirm Update',
+-      nzContent: 'Are you sure you want to update this record?',
+-      nzOkText: 'Update',
+-      nzOnOk: () => {
++    openDmsConfirm(this.modal, {
++      variant: 'primary',
++      icon: 'bi-pencil-fill',
++      title: 'Confirm Update',
++      message: 'Are you sure you want to update this record?',
++      okText: 'Update',
++      okIcon: 'bi-pencil',
++      onOk: () => {
+         this.rowUpdated.emit({
+           rowData: event.data,
+           index: event.rowIndex!,
+@@ -1271,12 +1275,14 @@ export class EditableAgGridWrapper implements OnInit, OnChanges {
+   }
+ 
+   deleteRow(rowIndex: number): void {
+-    this.modal.confirm({
+-      nzTitle: 'Confirm Delete',
+-      nzContent: this.deleteConfirmMessage,
+-      nzOkText: 'Delete',
+-      nzOkDanger: true,
+-      nzOnOk: () => {
++    openDmsConfirm(this.modal, {
++      variant: 'danger',
++      icon: 'bi-trash3-fill',
++      title: 'Confirm Delete',
++      message: this.deleteConfirmMessage,
++      okText: 'Delete',
++      okIcon: 'bi-trash3',
++      onOk: () => {
+         this.rowDeleted.emit(rowIndex);
+       },
+     });
