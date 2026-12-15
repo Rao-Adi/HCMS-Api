@@ -1,0 +1,21 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>Word paste capture</title>
+<style>body{font-family:Segoe UI,Arial;margin:30px}#box{border:2px dashed #888;padding:40px;min-height:120px;border-radius:10px}button{margin-top:12px;padding:8px 16px}</style></head>
+<body>
+<h3>Word paste capture (for developers)</h3>
+<p>1. Copy the part of the Word document that pastes wrongly (Ctrl+C in Word).<br>2. Click the box below and press Ctrl+V.<br>3. Click "Save" and send the downloaded file to the developer.</p>
+<div id="box" contenteditable="true">Click here, then Ctrl+V</div>
+<button id="save" disabled>Save clipboard HTML</button> <span id="info"></span>
+<script>
+let html = '';
+document.getElementById('box').addEventListener('paste', function (e) {
+  html = e.clipboardData.getData('text/html') || '';
+  document.getElementById('info').textContent = html ? ('Captured ' + html.length + ' characters of HTML.') : 'No HTML on the clipboard (only plain text).';
+  document.getElementById('save').disabled = !html;
+});
+document.getElementById('save').addEventListener('click', function () {
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(new Blob([html], { type: 'text/html' }));
+  a.download = 'word-clipboard.html'; a.click();
+});
+</script></body></html>

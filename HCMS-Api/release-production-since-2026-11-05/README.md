@@ -51,6 +51,7 @@ Steps 5-6 go after the deploy because the old backend would write the same bad d
 | Word download: Distribution List / Document Users full width | none |
 | Uploaded Word tables keep their border look in the editor and in the downloaded document (needs `npm install`: `jszip` is now a direct dependency) | none |
 | Rich text editor keeps Word tables as they are: merged cells, column widths, lists inside cells, back-to-back tables, auto-numbering (editor now uses `quill-table-better`; the .docx upload is read by our own reader (`mammoth` removed) and keeps colours, sizes, fonts, alignment, indents, spacing, numbering, cell borders/shading; the Word export reads the same) | none |
+| Text **copied from Word (or Google Docs, web pages, Excel, VS Code) and pasted** into the editor is converted like an uploaded .docx (tables with widths/borders/shading, merged cells, numbering and lists, fonts, sizes, colours, alignment, indents, spacing, page breaks); front-end only (`word-html-paste.ts`). Pictures inside pasted Word content cannot be read by the browser (use Insert image) | none |
 | Approval Workflow rename (was Signing Authorities); popup tables: search, sort, two-line date-time; no column filters; tighter column widths; modal close hover | none |
 | Emails: "DOCUMENT MANAGEMENT SYSTEM" badge removed | none |
 | Dashboard: reverted documents navigate to the Draft/Reverted tab | none |
