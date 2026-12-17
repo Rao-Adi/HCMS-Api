@@ -52,17 +52,8 @@ public class AttributeMandatoryScopeComponent
             var empId = _utilities.GetEmpid(clientIp);
             var empCode = _utilities.GetEmpCodeForHCMS(empId.ToString());
 
-            // Check duplicate by DocumentAttributeId OR DivisionCode
-            string checkQuery = $@"
-            SELECT COUNT(1)
-            FROM AttributeMandatoryScopes
-            WHERE (Id = '{input.DocumentAttributeId}'
-              AND IsDeleted = FALSE AND CompanyId ={CompanyId}";
-
-            int exists = Convert.ToInt32(_common.ExecuteScalarQuery(checkQuery));
-
-            if (exists > 0)
-                throw new CustomException("AttributeMandatoryScope already exists", 409);
+            if (ScopeExists(CompanyId, input.DocumentAttributeId, 0, input.DivisionCode, input.DepartmentCode, input.SubDepartmentCode, input.BusinessDomainCode))
+                throw new CustomException("This attribute already has a row for the same cabinet.", 409);
 
             // Insert (PostgreSQL syntax)
             string insertQuery = $@"
@@ -100,7 +91,10 @@ public class AttributeMandatoryScopeComponent
             )
             RETURNING Id;";
 
+            // A failed insert comes back as nothing (the helper swallows the database error).
             int newId = Convert.ToInt32(_common.ExecuteScalarQuery(insertQuery));
+            if (newId == 0)
+                throw new CustomException("The mandatory setting could not be saved. Please check the selected cabinet.", 400);
 
             // Fetch inserted record
             string selectQuery = $@"
@@ -170,25 +164,16 @@ public class AttributeMandatoryScopeComponent
             var empId = _utilities.GetEmpid(clientIp);
             var empCode = _utilities.GetEmpCodeForHCMS(empId.ToString());
 
-            // Check existence
-            string checkQuery = $@"
-                SELECT COUNT(1)
-                FROM AttributeMandatoryScopes
-                WHERE DocumentAttributeId = {code}
-                  AND IsDeleted = False AND CompanyId = {CompanyId}";
-
-            int exists = Convert.ToInt32(_common.ExecuteScalarQuery(checkQuery));
-
-            if (exists == 0)
+            // One row of the popup, by its own id -- not every row of the attribute.
+            if (!int.TryParse(code, out var id))
                 throw new CustomException("AttributeMandatoryScope not found", 404);
 
-            // Soft delete
             string deleteQuery = $@"
                 UPDATE AttributeMandatoryScopes
                 SET IsDeleted = True,
-                LastUpdatedAt = NOW(),
-                LastUpdatedBy = '{empCode.Replace("'", "''")}'
-                WHERE DocumentAttributeId = {code}";
+                LastModifiedAt = NOW(),
+                LastModifiedBy = '{empCode.Replace("'", "''")}'
+                WHERE Id = {id} AND CompanyId = {CompanyId} AND IsDeleted = False";
 
             return _common.ExecuteNonQuery(deleteQuery);
         }
@@ -368,13 +353,13 @@ public class AttributeMandatoryScopeComponent
                         dep.Name AS DepartmentName, subd.Name AS SubDepartmentName, bd.Name AS BusinessDomain, c.Id AS CompanyId, c.Name AS Company
                         FROM AttributeMandatoryScopes doc
                         LEFT JOIN Divisions div
-                        ON doc.DivisionCode = div.Code
+                        ON doc.DivisionCode = div.Code AND div.CompanyId = doc.CompanyId
                         LEFT JOIN Departments dep
-                        ON doc.DepartmentCode = dep.Code
+                        ON doc.DepartmentCode = dep.Code AND dep.CompanyId = doc.CompanyId
                         LEFT JOIN SubDepartments subd
-                        ON doc.SubDepartmentCode = subd.Code
+                        ON doc.SubDepartmentCode = subd.Code AND subd.DepartmentCode = doc.DepartmentCode AND subd.CompanyId = doc.CompanyId
                         LEFT JOIN BusinessDomains bd
-                        ON doc.BusinessDomainCode = bd.Code
+                        ON doc.BusinessDomainCode = bd.Code AND bd.CompanyId = doc.CompanyId
                         LEFT JOIN Companies c 
                         ON doc.CompanyId = c.Id
                 WHERE DocumentAttributeId = {id}
@@ -400,6 +385,7 @@ public class AttributeMandatoryScopeComponent
             var divisions = dt.AsEnumerable()
                 .Select(row => new AttributeMandatoryScopeReadDto
                 {
+                    Id = row.Field<int>("Id"),
                     DocumentAttributeId = row.Table.Columns.Contains("DocumentAttributeId") ? row.Field<int>("DocumentAttributeId") : 0,
 
                     CompanyId = row.Field<int>("CompanyId"),
@@ -552,17 +538,17 @@ public class AttributeMandatoryScopeComponent
             var empId = _utilities.GetEmpid(clientIp);
             var empCode = _utilities.GetEmpCodeForHCMS(empId.ToString());
 
-            // Check existence (DocumentAttributeId is VARCHAR → must be quoted)
             string checkQuery = $@"
             SELECT COUNT(1)
             FROM AttributeMandatoryScopes
-            WHERE DocumentAttributeId = '{input.DocumentAttributeId}' AND CompanyId = {CompanyId}
+            WHERE Id = {input.Id} AND CompanyId = {CompanyId}
               AND IsDeleted = FALSE";
 
-            int exists = Convert.ToInt32(_common.ExecuteScalarQuery(checkQuery));
-
-            if (exists == 0)
+            if (Convert.ToInt32(_common.ExecuteScalarQuery(checkQuery)) == 0)
                 throw new CustomException("AttributeMandatoryScope not found", 404);
+
+            if (ScopeExists(CompanyId, input.DocumentAttributeId, input.Id, input.DivisionCode, input.DepartmentCode, input.SubDepartmentCode, input.BusinessDomainCode))
+                throw new CustomException("This attribute already has a row for the same cabinet.", 409);
 
             // Update (PostgreSQL boolean + timestamp)
             string updateQuery = $@"
@@ -571,16 +557,17 @@ public class AttributeMandatoryScopeComponent
                 DivisionCode = {CabinetSql.Literal(input.DivisionCode)},
                 DepartmentCode = {CabinetSql.Literal(input.DepartmentCode)},
                 SubDepartmentCode = {CabinetSql.Literal(input.SubDepartmentCode)},
+                BusinessDomainCode = {CabinetSql.Literal(input.BusinessDomainCode)},
                 IsMandatory = {(input.IsMandatory ? "TRUE" : "FALSE")},
                 IsActive = {(input.IsActive ? "TRUE" : "FALSE")},
                 LastModifiedAt = NOW(),
                 LastModifiedBy = '{empCode.Replace("'", "''")}'
-            WHERE DocumentAttributeId = '{input.DocumentAttributeId}' AND CompanyId = {CompanyId}";
+            WHERE Id = {input.Id} AND CompanyId = {CompanyId}";
 
             bool updated = _common.ExecuteNonQuery(updateQuery);
 
             if (!updated)
-                throw new Exception("Update failed");
+                throw new CustomException("The mandatory setting could not be saved. Please check the selected cabinet.", 400);
 
             // Return updated record
             string selectQuery = $@"
@@ -597,12 +584,12 @@ public class AttributeMandatoryScopeComponent
                         ON doc.BusinessDomainCode = bd.Code
                         LEFT JOIN Companies c 
                         ON doc.CompanyId = c.Id
-            WHERE doc.id = {updated} AND doc.CompanyId = {CompanyId}";
+            WHERE doc.Id = {input.Id} AND doc.CompanyId = {CompanyId}";
 
             DataTable dt = await _common.ExecuteSqlQuery(selectQuery);
 
             if (dt == null || dt.Rows.Count == 0)
-                throw new Exception("Failed to fetch updated division");
+                throw new Exception("Failed to fetch updated Attribute Mandatory");
 
             DataRow row = dt.Rows[0];
 
@@ -638,6 +625,23 @@ public class AttributeMandatoryScopeComponent
         {
             throw;
         }
+    }
+
+    // Another live row of the same attribute for exactly the same cabinet (blank = All).
+    private bool ScopeExists(int companyId, int documentAttributeId, int exceptId,
+        string? divisionCode, string? departmentCode, string? subDepartmentCode, string? businessDomainCode)
+    {
+        string query = $@"
+            SELECT COUNT(1)
+            FROM AttributeMandatoryScopes
+            WHERE CompanyId = {companyId} AND DocumentAttributeId = {documentAttributeId} AND Id <> {exceptId}
+              AND IsDeleted = FALSE
+              AND DivisionCode IS NOT DISTINCT FROM {CabinetSql.Literal(divisionCode)}
+              AND DepartmentCode IS NOT DISTINCT FROM {CabinetSql.Literal(departmentCode)}
+              AND SubDepartmentCode IS NOT DISTINCT FROM {CabinetSql.Literal(subDepartmentCode)}
+              AND BusinessDomainCode IS NOT DISTINCT FROM {CabinetSql.Literal(businessDomainCode)}";
+
+        return Convert.ToInt32(_common.ExecuteScalarQuery(query)) > 0;
     }
 
 }

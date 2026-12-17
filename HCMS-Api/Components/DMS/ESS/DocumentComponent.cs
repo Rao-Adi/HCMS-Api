@@ -3951,6 +3951,9 @@ public class DocumentComponent
                     PopulateRoleSignatureBlock(ownerPart, container, signatories, ref drawingId);
             }
 
+            // Last, so rows added to the signature block above are sized too.
+            AlignTablesToHeaderBox(mainPart, body.Elements<SectionProperties>().LastOrDefault(), contentBodyElements);
+
             mainPart.Document.Save();
         }
 
@@ -3993,6 +3996,64 @@ public class DocumentComponent
 
     // The Distribution List and Document Users as two small tables ending the document, the same content the Preview
     // screen shows. A blank Division / Department / Sub Department or Role reads "All".
+    // The template's header box is the frame of the page: it starts left of the text margin and is wider than the text
+    // area. Every table that is meant to span the page takes exactly its width and indent, so the edges line up all the
+    // way down: the content's tables (made 100% of the text area by MakeTablesFullWidth, so they sat inside the header),
+    // and the template's own content box and signature block, which some templates define slightly wider or narrower.
+    // Content inside a template content box already fills that box and is left alone.
+    private static void AlignTablesToHeaderBox(MainDocumentPart mainPart, SectionProperties? sectionProperties, List<OpenXmlElement> content)
+    {
+        var (indent, width) = HeaderBoxGeometry(mainPart, sectionProperties);
+        var pageSize = sectionProperties?.GetFirstChild<PageSize>();
+        var margin = sectionProperties?.GetFirstChild<PageMargin>();
+        if (width <= 0 || pageSize?.Width == null || margin?.Left == null || margin.Right == null) return;
+        int textWidth = (int)pageSize.Width.Value - (int)margin.Left.Value - (int)margin.Right.Value;
+
+        static int GridWidth(Table table) => table.GetFirstChild<TableGrid>()?.Elements<GridColumn>()
+            .Sum(c => int.TryParse(c.Width?.Value, out var w) ? w : 0) ?? 0;
+
+        // A template table counts as page-spanning when it is already within 10% of the header's width; anything else
+        // (a small logo or stamp box) was made that size on purpose.
+        bool SpansPage(Table table)
+        {
+            var tableWidth = table.GetFirstChild<TableProperties>()?.TableWidth;
+            int own = int.TryParse(tableWidth?.Width?.Value, out var w)
+                ? tableWidth!.Type?.Value == TableWidthUnitValues.Pct ? textWidth * w / 5000
+                : tableWidth.Type?.Value == TableWidthUnitValues.Dxa ? w : 0
+                : 0;
+            if (own <= 0) own = GridWidth(table);
+            return Math.Abs(own - width) <= width / 10;
+        }
+
+        var body = mainPart.Document.Body!;
+        var tables = body.Elements<Table>().Where(t => content.Contains(t) || SpansPage(t))
+            .Concat(mainPart.FooterParts.SelectMany(f => f.Footer.Elements<Table>()).Where(SpansPage))
+            .ToList();
+
+        foreach (var table in tables)
+        {
+            var props = table.GetFirstChild<TableProperties>();
+            if (props == null) continue;
+            props.TableWidth = new TableWidth { Type = TableWidthUnitValues.Dxa, Width = width.ToString(CultureInfo.InvariantCulture) };
+            props.TableJustification = null;
+            props.TableIndentation = new TableIndentation { Type = TableWidthUnitValues.Dxa, Width = indent };
+
+            // The column widths follow the table, keeping their proportions.
+            int current = GridWidth(table);
+            if (current <= 0) continue;
+
+            string Scale(string? value) => int.TryParse(value, out var w)
+                ? ((int)Math.Round(w * (double)width / current)).ToString(CultureInfo.InvariantCulture) : value ?? "0";
+
+            foreach (var column in table.GetFirstChild<TableGrid>()!.Elements<GridColumn>()) column.Width = Scale(column.Width?.Value);
+            foreach (var cell in table.Elements<TableRow>().SelectMany(r => r.Elements<TableCell>()))
+            {
+                var cellWidth = cell.TableCellProperties?.TableCellWidth;
+                if (cellWidth?.Type?.Value == TableWidthUnitValues.Dxa) cellWidth.Width = Scale(cellWidth.Width?.Value);
+            }
+        }
+    }
+
     // Where the template's header box sits, so the lists can line up with it: the template's header table often
     // starts left of the text margin and runs wider than the text area. Returns (indent, width) in dxa, or
     // (0, 0) when no header table is found -- then the lists keep the text-area width.
@@ -4552,9 +4613,10 @@ public class DocumentComponent
                 WHERE d.Id = @DocumentId AND d.CompanyId = @CompanyId
 
                 UNION ALL
-                -- Everyone except the last to act: the intermediate approvers.
+                -- Everyone except the last to act: the intermediate approvers. A workflow of a single step has one person doing
+                -- both, so they are named under Reviewed By as well as Approved By.
                 SELECT 'Reviewer', s.Position::int, TRIM(s.AssignedUserId), s.ActionAt
-                FROM Steps s WHERE s.FromLast > 1
+                FROM Steps s WHERE s.FromLast > 1 OR (s.Position = 1 AND s.FromLast = 1)
 
                 UNION ALL
                 -- The last to act: the final approver.
@@ -4639,7 +4701,7 @@ public class DocumentComponent
 
                 UNION ALL
                 SELECT 'Reviewer', s.Position::int, TRIM(s.AssignedUserId), s.ActionAt
-                FROM Steps s WHERE s.FromLast > 1
+                FROM Steps s WHERE s.FromLast > 1 OR (s.Position = 1 AND s.FromLast = 1)
 
                 UNION ALL
                 SELECT 'Approver', 1, TRIM(s.AssignedUserId), s.ActionAt
@@ -4664,6 +4726,7 @@ public class DocumentComponent
             {
                 Name = Convert.ToString(row.fullname) ?? string.Empty,
                 Designation = Convert.ToString(row.designation) ?? string.Empty,
+                Role = Convert.ToString(row.userrole) ?? string.Empty,
                 SignatureUrl = row.signatureurl as string,
                 Date = row.actedat as DateTime?,
             });
@@ -4684,44 +4747,48 @@ public class DocumentComponent
         OpenXmlPart ownerPart, OpenXmlElement container,
         Dictionary<string, List<Signatory>> signatories, ref uint drawingId)
     {
-        // Label in the row, role in the data, and the placeholder stems that row uses. The
+        // Role in the data, and the placeholder stems that role's row uses. The
         // Authorizer carries two name spellings because the template misspells one of them.
         var lines = new[]
         {
-            (Label: "Written By",    Role: "Writer",     Names: new[] { "WritersName", "WriterName" },        Designation: "WritersDesignation",    RoleCell: "WritersRole",    Signature: "WriterSignature"),
-            (Label: "Reviewed By",   Role: "Reviewer",   Names: new[] { "ReviewerName" },                     Designation: "ReviewerDesignation",   RoleCell: "ReviewerRole",   Signature: "ReviewerSignature"),
-            (Label: "Approved By",   Role: "Approver",   Names: new[] { "ApproverName" },                     Designation: "ApproverDesignation",   RoleCell: "ApproverRole",   Signature: "ApproverSignature"),
-            (Label: "Authorized By", Role: "Authorizer", Names: new[] { "AuthroizerName", "AuthorizerName" }, Designation: "AuthorizerDesignation", RoleCell: "AuthorizerRole", Signature: "AuthorizerSignature"),
+            (Role: "Writer",     Names: new[] { "WritersName", "WriterName" },        Designation: "WritersDesignation",    RoleCell: "WritersRole",    Signature: "WriterSignature"),
+            (Role: "Reviewer",   Names: new[] { "ReviewerName" },                     Designation: "ReviewerDesignation",   RoleCell: "ReviewerRole",   Signature: "ReviewerSignature"),
+            (Role: "Approver",   Names: new[] { "ApproverName" },                     Designation: "ApproverDesignation",   RoleCell: "ApproverRole",   Signature: "ApproverSignature"),
+            (Role: "Authorizer", Names: new[] { "AuthroizerName", "AuthorizerName" }, Designation: "AuthorizerDesignation", RoleCell: "AuthorizerRole", Signature: "AuthorizerSignature"),
         };
 
         foreach (var line in lines)
         {
-            var templateRow = container.Descendants<TableRow>().FirstOrDefault(r =>
-                string.Concat(r.Descendants<Text>().Select(t => t.Text))
-                      .Replace(" ", string.Empty)
-                      .Contains(line.Label.Replace(" ", string.Empty), StringComparison.OrdinalIgnoreCase));
-
-            if (templateRow == null)
-                continue;
+            // The row is found by its placeholders, not by the words of its label: a label typed with a non-breaking space
+            // was not recognised, and a table in the content that also says "Approved By" was taken for the signature row --
+            // either way the block printed the raw {{ApproverName}}. Innermost rows only (the block may sit inside a box).
+            // Every such row: a template may carry the block more than once.
+            var templateRows = container.Descendants<TableRow>().Where(r =>
+                !r.Descendants<TableRow>().Any()
+                && line.Names.Append(line.RoleCell).Append(line.Designation).Any(stem => ContainsPlaceholder(r, "{{" + stem + "}}")))
+                .ToList();
 
             signatories.TryGetValue(line.Role, out var people);
 
-            // Nobody yet: leave the single row in place, reading N/A across.
-            if (people == null || people.Count == 0)
+            foreach (var templateRow in templateRows)
             {
-                FillSignatureRow(ownerPart, templateRow, line.Names, line.Designation, line.RoleCell, line.Signature, null, ref drawingId);
-                continue;
-            }
+                // Nobody yet: leave the single row in place, reading N/A across.
+                if (people == null || people.Count == 0)
+                {
+                    FillSignatureRow(ownerPart, templateRow, line.Names, line.Designation, line.RoleCell, line.Signature, null, ref drawingId);
+                    continue;
+                }
 
-            // One row per person: clone the template row for each, then drop the template itself.
-            foreach (var person in people)
-            {
-                var row = (TableRow)templateRow.CloneNode(true);
-                FillSignatureRow(ownerPart, row, line.Names, line.Designation, line.RoleCell, line.Signature, person, ref drawingId);
-                templateRow.InsertBeforeSelf(row);
-            }
+                // One row per person: clone the template row for each, then drop the template itself.
+                foreach (var person in people)
+                {
+                    var row = (TableRow)templateRow.CloneNode(true);
+                    FillSignatureRow(ownerPart, row, line.Names, line.Designation, line.RoleCell, line.Signature, person, ref drawingId);
+                    templateRow.InsertBeforeSelf(row);
+                }
 
-            templateRow.Remove();
+                templateRow.Remove();
+            }
         }
     }
 
@@ -5092,7 +5159,7 @@ public class DocumentComponent
             bool isMandatory = attr.ismandatory;
 
             //-------------------------------------------------
-            // 2️⃣ Check Scoped Mandatory
+            // 2️⃣ Check Scoped Mandatory: a level left blank on the setting means all of it
             //-------------------------------------------------
 
             var scopedMandatory = await _common.ExecuteScalarAsync<bool?>(@"
@@ -5100,10 +5167,10 @@ public class DocumentComponent
                 FROM AttributeMandatoryScopes
                 WHERE CompanyId = @CompanyId
                 AND DocumentAttributeId = @AttributeId
-                AND DivisionCode = @DivisionCode
-                AND DepartmentCode = @DepartmentCode
-                AND SubDepartmentCode = @SubDepartmentCode
-                AND BusinessDomainCode = @BusinessDomainCode
+                AND (COALESCE(DivisionCode, '') = '' OR DivisionCode = @DivisionCode)
+                AND (COALESCE(DepartmentCode, '') = '' OR DepartmentCode = @DepartmentCode)
+                AND (COALESCE(SubDepartmentCode, '') = '' OR SubDepartmentCode = @SubDepartmentCode)
+                AND (COALESCE(BusinessDomainCode, '') = '' OR BusinessDomainCode = @BusinessDomainCode)
                 AND IsMandatory = TRUE
                 AND IsActive = TRUE
                 AND IsDeleted = FALSE
